@@ -250,9 +250,24 @@ RUN set -eu; \
     mkdir -p /etc/hermes; \
     HERMES_GIT_SHA="${HERMES_GIT_SHA}" python3 -c 'import json, os, pathlib, tomllib; project = tomllib.loads(pathlib.Path("/opt/hermes/pyproject.toml").read_text(encoding="utf-8"))["project"]; marker = pathlib.Path("/etc/hermes/image-provenance.json"); marker.write_text(json.dumps({"schema": 1, "deployment_kind": "image", "manager": "docker", "image": "nousresearch/hermes-agent", "version": project["version"], "revision": os.environ.get("HERMES_GIT_SHA") or None}, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8"); marker.chmod(0o444)'
 
-# --- s6 service wiring: same as stock MINUS the dashboard slot ---
-COPY docker/s6-rc.d/ /etc/s6-overlay/s6-rc.d/
-RUN rm -rf /etc/s6-overlay/s6-rc.d/dashboard /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard
+# --- s6 service wiring: only the three services this image ships ---
+# IMPORTANT: do NOT copy the whole s6-rc.d tree and `rm` the dashboard entry.
+# Deleting a file that exists in a lower image layer only writes an OCI
+# whiteout marker (.wh.<name>); Railway's image extractor does not apply
+# whiteouts, so the "deleted" dashboard service reappeared at runtime while
+# the rest of the image stayed slim (observed 2026-11-14, :slim build).
+# Copying only the shipped service dirs keeps dashboard out of EVERY layer —
+# no whiteout required. The `user` bundle itself (type file) comes from the
+# s6-overlay tarball; only its contents.d markers are seeded below.
+COPY docker/s6-rc.d/cloudflared/ /etc/s6-overlay/s6-rc.d/cloudflared/
+COPY docker/s6-rc.d/main-hermes/ /etc/s6-overlay/s6-rc.d/main-hermes/
+COPY docker/s6-rc.d/sshd/ /etc/s6-overlay/s6-rc.d/sshd/
+RUN mkdir -p /etc/s6-overlay/s6-rc.d/user/contents.d && \
+    for s in cloudflared main-hermes sshd; do \
+        : > "/etc/s6-overlay/s6-rc.d/user/contents.d/$s"; \
+    done && \
+    test ! -e /etc/s6-overlay/s6-rc.d/dashboard && \
+    test ! -e /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard
 RUN mkdir -p /etc/cont-init.d && \
     printf '#!/command/with-contenv sh\nexec /opt/hermes/docker/stage2-hook.sh\n' \
         > /etc/cont-init.d/01-hermes-setup && \
